@@ -61,7 +61,64 @@ def assign_colors(genomes, reference_name):
     return colors_dict
 
 
-def parse_hvcf_to_dataframe(imputed_hvcf, verbose=False):
+def parse_bed_to_dataframe(
+    bed_file, track_name, warn_on_missing_genome=False, verbose=False
+):
+    """Parse a PHG h.BED file using reference coordinates and genome labels."""
+    data = []
+    missing_genome_rows = 0
+
+    with open(bed_file) as bed_handle:
+        bed_lines = tqdm(
+            bed_handle,
+            desc=f"Loading {track_name} BED",
+            unit="lines",
+            disable=not verbose,
+        )
+        for line_number, line in enumerate(bed_lines, 1):
+            if not line.strip() or line.startswith("#"):
+                continue
+
+            columns = line.rstrip("\n").split("\t")
+            if len(columns) < 10:
+                raise ValueError(
+                    f"{bed_file}:{line_number} has {len(columns)} columns; expected at least 10"
+                )
+
+            try:
+                start = int(columns[7])
+                end = int(columns[8])
+            except ValueError as error:
+                raise ValueError(
+                    f"{bed_file}:{line_number} has invalid reference coordinates"
+                ) from error
+
+            if start >= end:
+                continue
+
+            genome = columns[5].strip()
+            if genome == ".":
+                genome = None
+                missing_genome_rows += 1
+
+            data.append({
+                "chr": columns[6],
+                "ref_start": start,
+                "ref_end": end,
+                "genome": genome,
+                "track": track_name,
+            })
+
+    if warn_on_missing_genome and missing_genome_rows:
+        print(
+            f"WARNING: {bed_file} contains {missing_genome_rows} reference BED rows "
+            "without a genome value; those regions will be left empty."
+        )
+
+    return pd.DataFrame(data, columns=["chr", "ref_start", "ref_end", "genome", "track"])
+
+
+def parse_hvcf_to_dataframe(imputed_hvcf, track_name="imputed", verbose=False):
     """
     Parse hVCF file and extract haplotype ranges into a pandas DataFrame.
     Parses ##ALT header lines to extract RefRange information and genome (SampleName).
@@ -81,7 +138,13 @@ def parse_hvcf_to_dataframe(imputed_hvcf, verbose=False):
         open_func = open
     
     with open_func(imputed_hvcf) as hvcf_file:
-        for line in hvcf_file:
+        hvcf_lines = tqdm(
+            hvcf_file,
+            desc="Loading imputed hVCF",
+            unit="lines",
+            disable=not verbose,
+        )
+        for line in hvcf_lines:
             if line.startswith('##ALT=<ID'):
                 # Extract RefRange field
                 m_range = re.search(r'RefRange=([^,>]+)', line)
@@ -113,14 +176,17 @@ def parse_hvcf_to_dataframe(imputed_hvcf, verbose=False):
                     'chr': chr_part,
                     'ref_start': start,
                     'ref_end': end,
-                    'genome': genome
+                    'genome': genome,
+                    'track': track_name,
                 })
     
     df = pd.DataFrame(data)
     return df
 
 
-def plot_haplotype_painting_with_data(dataframe, colors_dict, output_folder, imputed_hvcf, verbose=False):
+def plot_haplotype_painting_with_data(
+    dataframe, colors_dict, output_folder, output_source, verbose=False, output_file=None
+):
     """
     Create a single haplotype painting figure with all chromosomes stacked vertically.
     Each range is colored according to which pangenome genome it matches.
@@ -129,7 +195,7 @@ def plot_haplotype_painting_with_data(dataframe, colors_dict, output_folder, imp
         dataframe (pd.DataFrame): DataFrame with [chr, ref_start, ref_end, genome]
         colors_dict (dict): Dictionary mapping genome names to hex colors
         output_folder (str): Output folder for PNG file
-        imputed_hvcf (str): Name for output file
+        output_source (str): Input name used for the output file
         verbose (bool): If True, print processing messages
     """
     if not os.path.exists(output_folder):
@@ -140,20 +206,22 @@ def plot_haplotype_painting_with_data(dataframe, colors_dict, output_folder, imp
         return
     
     # Add color column based on genome
+    dataframe = dataframe.copy()
     dataframe['color'] = dataframe['genome'].map(colors_dict)
     
     # Get unique chromosomes in order
     chromosomes = sorted(dataframe['chr'].unique())
     
-    base_name = os.path.basename(imputed_hvcf).split('.')[0]
+    base_name = os.path.basename(output_source).split('.')[0]
     
     # Create figure with subplots for each chromosome (no space between)
-    n_chromosomes = len(chromosomes)
-    fig_height = max(8, n_chromosomes * 0.6)  # Dynamic height
-    fig, axes = plt.subplots(n_chromosomes, 1, figsize=(14, fig_height), sharex=False)
+    tracks = list(dataframe['track'].drop_duplicates())
+    n_rows = len(chromosomes) * len(tracks)
+    fig_height = max(8, n_rows * 0.6)  # Dynamic height
+    fig, axes = plt.subplots(n_rows, 1, figsize=(14, fig_height), sharex=False)
     
     # If only one chromosome, axes is not a list
-    if n_chromosomes == 1:
+    if n_rows == 1:
         axes = [axes]
     
     # Track global min/max for consistent x-axis
@@ -161,45 +229,60 @@ def plot_haplotype_painting_with_data(dataframe, colors_dict, output_folder, imp
     global_max = dataframe['ref_end'].max()
     
     # Plot each chromosome
-    for idx, chrom in enumerate(chromosomes):
-        ax = axes[idx]
-        chrom_data = dataframe[dataframe['chr'] == chrom]
-        
-        if chrom_data.empty:
-            continue
-        
-        # Thin bar height
-        track_height = 0.4
-        
-        # Draw background track (no visible background, transparent)
-        ax.add_patch(Rectangle((global_min, -track_height/2), 
-                               global_max - global_min, track_height,
-                               facecolor='white', edgecolor='none', zorder=1))
-        
-        # Draw haplotype ranges colored by genome (no borders)
-        for _, row in chrom_data.iterrows():
-            ax.add_patch(Rectangle((row['ref_start'], -track_height/2),
-                                  row['ref_end'] - row['ref_start'],
-                                  track_height,
-                                  facecolor=row['color'],
-                                  edgecolor='none',
-                                  zorder=2))
-        
-        # Style chromosome axis - minimal ticks
-        ax.set_xlim(global_min, global_max)
-        ax.set_ylim(-0.3, 0.3)
-        ax.set_ylabel(chrom, fontsize=10, fontweight='bold')
-        ax.set_yticks([])
-        
-        # Remove x-axis ticks and labels (no grid, no axis clutter)
-        ax.set_xticks([])
-        ax.set_xticklabels([])
-        
-        # Remove spines (like haplopainting does)
-        ax.spines['top'].set_visible(False)
-        ax.spines['right'].set_visible(False)
-        ax.spines['left'].set_visible(False)
-        ax.spines['bottom'].set_visible(False)
+    row_index = 0
+    for chrom in chromosomes:
+        for track in tracks:
+            ax = axes[row_index]
+            row_index += 1
+            chrom_data = dataframe[
+                (dataframe['chr'] == chrom) & (dataframe['track'] == track)
+            ]
+
+            if chrom_data.empty:
+                continue
+
+            # Thin bar height
+            track_height = 0.4
+
+            # Draw background track (no visible background, transparent)
+            ax.add_patch(Rectangle((global_min, -track_height/2),
+                                   global_max - global_min, track_height,
+                                   facecolor='white', edgecolor='none', zorder=1))
+
+            # Draw haplotype ranges colored by genome; missing BED values stay empty.
+            range_rows = tqdm(
+                chrom_data.iterrows(),
+                total=len(chrom_data),
+                desc=f"Plotting {track} {chrom}",
+                unit="ranges",
+                disable=not verbose,
+                leave=False,
+            )
+            for _, row in range_rows:
+                if pd.isna(row['color']):
+                    continue
+                ax.add_patch(Rectangle((row['ref_start'], -track_height/2),
+                                      row['ref_end'] - row['ref_start'],
+                                      track_height,
+                                      facecolor=row['color'],
+                                      edgecolor='none',
+                                      zorder=2))
+
+            # Style chromosome axis - minimal ticks
+            ax.set_xlim(global_min, global_max)
+            ax.set_ylim(-0.3, 0.3)
+            ax.set_ylabel(chrom, fontsize=10, fontweight='bold')
+            ax.set_yticks([])
+
+            # Remove x-axis ticks and labels (no grid, no axis clutter)
+            ax.set_xticks([])
+            ax.set_xticklabels([])
+
+            # Remove spines (like haplopainting does)
+            ax.spines['top'].set_visible(False)
+            ax.spines['right'].set_visible(False)
+            ax.spines['left'].set_visible(False)
+            ax.spines['bottom'].set_visible(False)
     
     # Add x-axis only at the bottom with round number marks
     # Generate round number ticks
@@ -232,15 +315,17 @@ def plot_haplotype_painting_with_data(dataframe, colors_dict, output_folder, imp
     fig.suptitle(f"Imputed - {base_name}", fontsize=14, fontweight='bold', y=0.98)
     
     # Create legend with unique genomes
-    unique_genomes = sorted(dataframe['genome'].unique())
-    legend_patches = [mpatches.Patch(facecolor=colors_dict[genome], 
+    unique_genomes = sorted(dataframe['genome'].dropna().unique())
+    legend_patches = [mpatches.Patch(facecolor=colors_dict[genome],
                                      edgecolor='none', label=genome)
                      for genome in unique_genomes]
     
-    fig.legend(handles=legend_patches, loc='upper right', fontsize=8, ncol=1, framealpha=0.95)
+    if legend_patches:
+        fig.legend(handles=legend_patches, loc='upper right', fontsize=8, ncol=1, framealpha=0.95)
     
     # Save with minimal spacing - very tight spacing between chromosomes
-    output_file = os.path.join(output_folder, f"{base_name}.png")
+    output_file = output_file or os.path.join(output_folder, f"{base_name}.png")
+    os.makedirs(os.path.dirname(output_file) or ".", exist_ok=True)
     plt.subplots_adjust(left=0.08, right=0.85, top=0.96, bottom=0.01, hspace=0.01)
     plt.savefig(output_file, dpi=300, bbox_inches='tight', pad_inches=0.1)
     plt.close()
@@ -264,7 +349,7 @@ def create_summary_statistics(dataframe, verbose=False):
     
     # Calculate statistics per genome
     stats = []
-    for genome in sorted(dataframe['genome'].unique()):
+    for genome in sorted(dataframe['genome'].dropna().unique()):
         genome_data = dataframe[dataframe['genome'] == genome]
         total_bp = (genome_data['ref_end'] - genome_data['ref_start']).sum()
         num_ranges = len(genome_data)
@@ -299,40 +384,69 @@ def main(args=None):
         description="Plot imputed hVCF files showing genome-colored haplotype ranges across all chromosomes."
     )
 
-    parser.add_argument("pangenome_hvcf_folder", help="Path to folder containing pangenome hVCF files.")
-    parser.add_argument("imputed_hvcf", help="Path to the imputed hVCF file.")
-    parser.add_argument("reference_hvcf", help="Path to the reference hVCF file.")
+    parser.add_argument("--pangenome-hvcf-folder", required=True, help="Path to folder containing pangenome hVCF files.")
+    parser.add_argument("--imputed-hvcf", help="Path to the imputed hVCF file.")
+    parser.add_argument("--reference-hvcf", help="Path to the reference hVCF file.")
+    parser.add_argument("--imputed-bed", help="Optional imputed h.BED file.")
+    parser.add_argument("--reference-bed", help="Optional reference h.BED file.")
     parser.add_argument("-o", "--output", type=str, default=None, help="Output directory for plots (default: pangenome_folder/plots)")
     parser.add_argument("-v", "--verbose", action="store_true", help="Print detailed processing messages.")
 
     parsed_args = parser.parse_args(args)
 
+    if not parsed_args.imputed_hvcf and not parsed_args.imputed_bed:
+        parser.error("provide either --imputed-hvcf or --imputed-bed")
+    if not parsed_args.reference_hvcf and not parsed_args.reference_bed:
+        parser.error("provide either --reference-hvcf or --reference-bed")
+
     # Set plot folder
-    plot_folder = parsed_args.output if parsed_args.output else f"{parsed_args.pangenome_hvcf_folder}/plots/"
+    output_file = None
+    if parsed_args.output and parsed_args.output.lower().endswith((".png", ".pdf", ".svg")):
+        output_file = parsed_args.output
+        plot_folder = os.path.dirname(output_file) or "."
+    else:
+        plot_folder = parsed_args.output if parsed_args.output else f"{parsed_args.pangenome_hvcf_folder}/plots/"
     
     if not os.path.exists(plot_folder):
         os.makedirs(plot_folder)
 
     # Get list of genomes from pangenome folder
-    hvcf_files_path = [os.path.join(parsed_args.pangenome_hvcf_folder, file) 
-                       for file in os.listdir(parsed_args.pangenome_hvcf_folder) 
+    hvcf_files_path = [os.path.join(parsed_args.pangenome_hvcf_folder, file)
+                       for file in os.listdir(parsed_args.pangenome_hvcf_folder)
                        if file.endswith('.h.vcf.gz')]
     genomes = [os.path.basename(file).split('.')[0] for file in hvcf_files_path]
-    reference_name = os.path.basename(parsed_args.reference_hvcf).split('.')[0]
+    reference_source = parsed_args.reference_hvcf or parsed_args.reference_bed
+    reference_name = os.path.basename(reference_source).split('.')[0]
 
     if parsed_args.verbose:
         print(f"\nImputed hVCF file: {parsed_args.imputed_hvcf}")
+        if parsed_args.imputed_bed:
+            print(f"Imputed BED file: {parsed_args.imputed_bed}")
         print(f"Pangenome genomes ({len(genomes)}): {genomes}")
-        print(f"Reference genome: {reference_name}")
         print(f"Output folder: {plot_folder}\n")
-
-    # Assign colors
-    colors_dict = assign_colors(genomes, reference_name)
 
     # Parse hVCF to dataframe
     if parsed_args.verbose:
-        print("Parsing hVCF file...")
-    dataframe = parse_hvcf_to_dataframe(parsed_args.imputed_hvcf, verbose=parsed_args.verbose)
+        source_type = "BED" if parsed_args.imputed_bed else "hVCF"
+        print(f"Parsing imputed {source_type} file...")
+    if parsed_args.imputed_bed:
+        dataframe = parse_bed_to_dataframe(
+            parsed_args.imputed_bed, "imputed", verbose=parsed_args.verbose
+        )
+    else:
+        dataframe = parse_hvcf_to_dataframe(
+            parsed_args.imputed_hvcf, track_name="imputed", verbose=parsed_args.verbose
+        )
+
+    if parsed_args.reference_bed:
+        parse_bed_to_dataframe(
+            parsed_args.reference_bed,
+            "reference",
+            warn_on_missing_genome=True,
+            verbose=False,
+        )
+
+    colors_dict = assign_colors(genomes, reference_name)
     
     if dataframe.empty:
         print("ERROR: No haplotype ranges found in hVCF file!")
@@ -344,7 +458,14 @@ def main(args=None):
     # Create plot
     if parsed_args.verbose:
         print("Creating haplotype painting plot...")
-    plot_haplotype_painting_with_data(dataframe, colors_dict, plot_folder, parsed_args.imputed_hvcf, verbose=parsed_args.verbose)
+    plot_haplotype_painting_with_data(
+        dataframe,
+        colors_dict,
+        plot_folder,
+        parsed_args.imputed_hvcf or parsed_args.imputed_bed,
+        verbose=parsed_args.verbose,
+        output_file=output_file,
+    )
 
     # Create statistics (verbose only)
     create_summary_statistics(dataframe, verbose=parsed_args.verbose)

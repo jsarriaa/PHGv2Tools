@@ -314,20 +314,33 @@ phgtools check-imputated-haplotype output/vcf_files/ imputed/sample.h.vcf -o res
 ---
 
 ### plot-imputed-hvcf
-Plot imputed hVCF files showing genome-colored haplotype ranges across all chromosomes.
+Plot imputed hVCF files showing genome-colored haplotype ranges across all chromosomes. Optional h.BED files can be supplied for imputed coordinates; the reference BED is validated but is never plotted. BED rows with `.` in the genome field are left empty; missing values in a reference BED generate a warning.
 
 | Argument | Required | Description |
 |----------|----------|-------------|
-| `pangenome_hvcf_folder` | Yes | Path to folder containing pangenome hVCF files |
-| `imputed_hvcf` | Yes | Path to the imputed hVCF file |
-| `reference_hvcf` | Yes | Path to the reference hVCF file |
+| `--pangenome-hvcf-folder` | Yes | Path to folder containing pangenome hVCF files |
+| `--imputed-hvcf` | Yes | Path to the imputed hVCF file |
+| `--reference-hvcf` | Yes | Path to the reference hVCF file |
+| `--imputed-bed` | No | Optional imputed h.BED file; replaces imputed hVCF ranges in the plot |
+| `--reference-bed` | No | Optional reference h.BED file used for validation; it is never plotted |
 | `-o, --output` | No | Output directory for plots (default: pangenome_folder/plots) |
 | `-v, --verbose` | No | Print detailed processing messages |
 
 **Examples:**
 ```bash
-phgtools plot-imputed-hvcf output/vcf_files/ imputed/sample.h.vcf reference/Ref.h.vcf.gz
-phgtools plot-imputed-hvcf output/vcf_files/ imputed/sample.h.vcf reference/Ref.h.vcf.gz -o plots/ -v
+phgtools plot-imputed-hvcf \
+	--pangenome-hvcf-folder output/vcf_files/ \
+	--imputed-hvcf imputed/sample.h.vcf \
+	--reference-hvcf reference/Ref.h.vcf.gz
+
+# Use BED files for imputed and reference tracks
+phgtools plot-imputed-hvcf \
+	--pangenome-hvcf-folder output/vcf_files/ \
+	--imputed-hvcf imputed/sample.h.vcf \
+	--reference-hvcf reference/Ref.h.vcf.gz \
+	--imputed-bed imputed/sample.h.bed \
+	--reference-bed reference/Ref.h.bed \
+	--output plots/ --verbose
 ```
 
 **Example output:**

@@ -71,7 +71,7 @@ COMMAND_MAP = {
     "plot-imputed-hvcf": {
         "module": plotImputedHvcf,
         "help": "Plot imputed hVCF files showing genome-colored haplotype ranges across all chromosomes.",
-        "usage": "phgtools plot-imputed-hvcf <pangenome_folder> <imputed_hvcf> <reference_hvcf> [-o <output_dir>] [-v]"
+        "usage": "phgtools plot-imputed-hvcf --pangenome-hvcf-folder <folder> --imputed-hvcf <file> --reference-hvcf <file> [--imputed-bed <file>] [--reference-bed <file>] [-o <output_dir>] [-v]"
     },
     "vcf-distance": {
         "module": vcfDistance,

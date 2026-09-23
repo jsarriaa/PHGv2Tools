@@ -386,7 +386,12 @@ Plot:
 
 ### Plot Imputed HVCF
 ```bash
-phgtools plot-imputed-hvcf vcf_dbs/hvcf_files/ output/vcf_files_imputed/simulated_Ler0_1.h.vcf vcf_dbs/hvcf_files/Col-0.h.vcf.gz
+phgtools plot-imputed-hvcf \
+  --pangenome-hvcf-folder vcf_dbs/hvcf_files/ \
+  --imputed-hvcf output/vcf_files_imputed/simulated_Ler0_1.h.vcf \
+  --reference-hvcf vcf_dbs/hvcf_files/Col-0.h.vcf.gz \
+  --imputed-bed output/haplopainting/Ler0_1.h.bed \
+  --reference-bed output/haplopainting/Col-0.h.bed
 ```
 Plot:
 ![Simulated Ler0_1](vcf_dbs/hvcf_files/plots/simulated_Ler0_1.png)
