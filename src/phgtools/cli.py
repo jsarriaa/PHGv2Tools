@@ -24,6 +24,7 @@ from phgtools.modules import vcfDistance
 from phgtools.modules import checkSetup
 from phgtools.modules import manageHbedInversions
 from phgtools.modules import pangenome_upset_plot
+from phgtools.modules import UnsureImputedHaplotypes
 
 # --- CONFIGURATION: EDIT THIS TO CHANGE THE HELP MENU ---
 COMMAND_MAP = {
@@ -86,6 +87,11 @@ COMMAND_MAP = {
         "module": manageHbedInversions,
         "help": "Extract, collapse, summarize, and plot inversion blocks from h.bed files.",
         "usage": "phgtools manage-hbed-inversions <input.h.bed> <output.h.bed> [--max-gap N] [--summary-file [path]] [--plot-file [path]]"
+    },
+    "mask-unsure-imputed-haplotypes": {
+        "module": UnsureImputedHaplotypes,
+        "help": "Mask imputed haplotypes with insufficient read support and optionally plot confidence.",
+        "usage": "phgtools mask-unsure-imputed-haplotypes --imputed-bed <file.h.bed> --read-mapping <file.txt> [--min-reads N] [--output-bed <file>] [--plot] [--verbose]"
     },
     #
 }

@@ -216,6 +216,22 @@ phgtools hvcf2bed output/vcf_files_imputed/
 ```
 *Generates a bedfile representing the haplotype blocks.*
 
+### Mask low-support imputed haplotypes
+Use the imputed BED file and the read-mapping output from the imputation workflow to mask haplotype blocks with insufficient read support. The checked-in example BED is under `output/haplopainting/`; the command below writes the masked BED file and a confidence plot under `output/masked_haplotypes/`.
+
+```bash
+mkdir -p output/masked_haplotypes
+phgtools mask-unsure-imputed-haplotypes \
+  --imputed-bed output/haplopainting/Ler0_1.h.bed \
+  --read-mapping output/read_mappings/simulated_Ler0_1_1_readMapping.txt \
+  --output-bed output/masked_haplotypes/Ler0_1_masked.h.bed \
+  --min-reads 1 --verbose --plot
+```
+
+The default `--min-reads` value is `1`. Blocks with fewer supporting reads have their haplotype fields replaced with `.`. This produces `output/masked_haplotypes/Ler0_1_masked.h.bed` and `output/masked_haplotypes/Ler0_1_masked_confidence.png`. For a newly generated imputed sample, replace the BED path with the `.h.bed` file produced by `phgtools hvcf2bed`.
+
+![Imputed haplotype read-support confidence](output/masked_haplotypes/Ler0_1_masked_confidence.png)
+
 ### Haplopainting
 ```bash
 cp output/vcf_files_imputed/simulated_Ler0_1.h.vcf output/haplopainting/

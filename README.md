@@ -67,6 +67,7 @@ Run `phgtools --check-setup` to verify all dependencies are properly installed.
 | Command | Description |
 |---------|-------------|
 | `hvcf2bed` | Convert h.VCF files to BED format for visualization |
+| `mask-unsure-imputed-haplotypes` | Mask imputed haplotypes with insufficient read support and optionally plot confidence |
 | `haplopainting` | Generate haplotype painting visualizations from h.VCF files |
 | `fasta-from-key` | Extract FASTA sequence from a PHGv2 key/hash |
 | `range-pangenome-evolution` | Analyze pangenome evolution: cumulative growth of ranges and unique haplotype keys |
@@ -107,6 +108,37 @@ phgtools hvcf2bed /path/to/vcf/folder -v
 **Example output:**
 
 ![hVCF to BED example](Misc/Images/hvcf2bed_example.png)
+
+---
+
+### mask-unsure-imputed-haplotypes
+Mask imputed BED haplotypes when their read support is below a minimum threshold. The checksum and genome fields are replaced with `.`; BED headers and coordinates are preserved. The default threshold is one supporting read.
+
+| Argument | Required | Description |
+|----------|----------|-------------|
+| `--imputed-bed` | Yes | Path to an imputed `.h.bed` file |
+| `--read-mapping` | Yes | PHG read-mapping file produced by `map-reads` |
+| `--output-bed` | No | Output path; defaults to `<input>_masked.h.bed` |
+| `--min-reads` | No | Minimum supporting reads required to keep a haplotype (default: `1`) |
+| `--verbose` | No | Show progress and append a processing summary |
+| `--plot` | No | Generate a `<output>_confidence.png` read-support plot |
+
+**Examples:**
+```bash
+# Mask blocks with no read support
+phgtools mask-unsure-imputed-haplotypes \
+	--imputed-bed sample.h.bed \
+	--read-mapping sample_1_readMapping.txt
+
+# Require at least five supporting reads and create a confidence plot
+phgtools mask-unsure-imputed-haplotypes \
+	--imputed-bed sample.h.bed \
+	--read-mapping sample_1_readMapping.txt \
+	--output-bed results/sample_masked.h.bed \
+	--min-reads 5 --verbose --plot
+```
+
+The command accepts the `HapIds count` header produced by PHG read mapping files. Use `--min-reads 0` to disable masking based on read count.
 
 ---
 

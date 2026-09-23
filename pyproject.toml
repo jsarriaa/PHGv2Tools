@@ -7,7 +7,7 @@ name = "PHGv2Tools"
 description = "Package to downstream analysis of pangenomes databases, working with Practical Haplotype Graph and its h.VCF files"
 authors = [{ name = "Joan Sarria", email = "jsarria@eead.csic.es" }]
 readme = "README.md"
-license = "MIT"
+license = { file = "LICENSE" }
 requires-python = ">=3.6"
 dependencies = [
     "matplotlib>=3.0",

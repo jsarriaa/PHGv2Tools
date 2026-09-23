@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.2.0] - 23-09-2026
+### Added
+- **CLI:** `mask-unsure-imputed-haplotypes` masks imputed BED haplotypes with insufficient read support and can generate confidence plots.
+- **Example database:** Added a runnable low-read-support masking workflow and generated example outputs.
+
+### Fixed
+- **Packaging:** Updated the PEP 621 license declaration so modern setuptools can build the package.
+
 ## [2.1.0] - 19-05-2026
 ### Added
 - **CLI:** `upset-plot` command to generate UpSet plots from `hapIDranges.tsv`.
