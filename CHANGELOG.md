@@ -1,5 +1,6 @@
 # Changelog
 
+<<<<<<< HEAD
 ## [2.2.0] - 23-09-2026
 ### Added
 - **CLI:** `mask-unsure-imputed-haplotypes` masks imputed BED haplotypes with insufficient read support and can generate confidence plots.
@@ -8,6 +9,12 @@
 ### Fixed
 - **Packaging:** Updated the PEP 621 license declaration so modern setuptools can build the package.
 
+=======
+## [2.1.1] - 20-05-2026
+### Changed
+- **Module:** `haplopainting` now supports output plot formats `png`, `pdf`, and `svg` via `-f/--format`.
+- **Module:** `core-range-detector`  fixed bug
+>>>>>>> 6cbb021e7262de464c6b227193feab475a452bef
 ## [2.1.0] - 19-05-2026
 ### Added
 - **CLI:** `upset-plot` command to generate UpSet plots from `hapIDranges.tsv`.
