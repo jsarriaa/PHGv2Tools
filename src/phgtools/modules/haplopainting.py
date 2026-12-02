@@ -84,22 +84,46 @@ def read_and_validate_grouped_file(grouped_file, verbose=False):
     
     return genotype_group_sort_hash
 
+# Kelly's 22 colours of maximum contrast without white and black (black is reserved for the reference),
+# ordered so that the first ones are the most distinct from each other.
+DONOR_PALETTE = [
+    '#F3C300', '#875692', '#F38400', '#A1CAF1', '#BE0032', '#C2B280', '#848482', '#008856',
+    '#E68FAC', '#0067A5', '#F99379', '#604E97', '#F6A600', '#B3446C', '#DCD300', '#882D17',
+    '#8DB600', '#654522', '#E25822', '#2B3D26',
+]
+
+
+def _extra_colors(n):
+    """n further distinct colours (never repeating) for pangenomes larger than DONOR_PALETTE."""
+    import colorsys
+    out = []
+    for i in range(n):
+        h = (i * 0.618033988749895) % 1.0          # golden-ratio hue steps
+        l = 0.45 if i % 2 == 0 else 0.65
+        r, g, b = colorsys.hls_to_rgb(h, l, 0.75)
+        out.append('#{:02X}{:02X}{:02X}'.format(int(r * 255), int(g * 255), int(b * 255)))
+    return out
+
+
 def add_colors_to_hapIDs(genotype_group_sort_hash):
-    base_colors = [
-        '#e41a1c', '#377eb8', '#4daf4a', '#984ea3', '#ff7f00', '#ffd92f', 
-        '#a65628', '#f781bf', '#999999', '#00ced1', '#000075', '#ffb300', 
-        '#66c2a5', '#fc8d62', '#8da0cb', '#e78ac3', '#a6d854', '#ffd92f', 
-        '#e5c494', '#b3b3b3'
-    ]
-    
+    """Colour per donor genotype: black for the reference, one distinct colour per pangenome genotype.
+
+    Imputed genotypes get no colour of their own (their rows are coloured by donor), so they do not use up
+    palette slots. Colours never repeat: beyond the fixed palette, extra distinct colours are generated.
+    """
+    pangenomes = sorted((g for g, info in genotype_group_sort_hash.items() if info['Group'] == 'Pangenome'),
+                        key=lambda g: genotype_group_sort_hash[g]['Sort'])
+    palette = DONOR_PALETTE + _extra_colors(max(0, len(pangenomes) - len(DONOR_PALETTE)))
+
     hapID_color_map = {}
-    color_idx = 0
     for genotype, info in genotype_group_sort_hash.items():
         if info['Group'] == 'Reference':
             hapID_color_map[genotype] = '#000000'
-        elif info['Group'] in ['Pangenome', 'Imputed']:
-            hapID_color_map[genotype] = base_colors[color_idx % len(base_colors)]
-            color_idx += 1
+    for genotype, color in zip(pangenomes, palette):
+        hapID_color_map[genotype] = color
+    for genotype, info in genotype_group_sort_hash.items():
+        if info['Group'] == 'Imputed':
+            hapID_color_map[genotype] = '#CCCCCC'   # not used for drawing; keeps the genotype in the plot order
 
     return hapID_color_map
 
@@ -224,7 +248,99 @@ def hvcf_to_bed(genotype_group_sort_hash, hvcf_files, verbose=False):
 
     return bed_files
 
-def generate_df(bed_files, hapID_color_map, genotype_group_sort_hash, hvcfs_folder, verbose=False):
+def read_hap_clusters(path):
+    """hap_clusters.tsv from `phgtools hapclusters` -> {hapID: cluster_id}."""
+    hap2cluster = {}
+    with open(path) as f:
+        header = None
+        for line in f:
+            if line.startswith('#'):
+                continue
+            parts = line.rstrip('\n').split('\t')
+            if header is None:
+                header = {name: i for i, name in enumerate(parts)}
+                continue
+            hap2cluster[parts[header['hapID']]] = parts[header['cluster_id']]
+    return hap2cluster
+
+
+def expand_carriers_by_cluster(carriers, hap2cluster):
+    """checksum -> carriers of every haplotype in the same cluster (near-identical haplotypes count as one)."""
+    by_cluster = {}
+    for hap, gens in carriers.items():
+        c = hap2cluster.get(hap)
+        if c is not None:
+            by_cluster.setdefault(c, set()).update(gens)
+    expanded = {}
+    for hap, gens in carriers.items():
+        c = hap2cluster.get(hap)
+        expanded[hap] = by_cluster[c] if c is not None else gens
+    # imputed haplotypes are pangenome haplotypes, but keep any listed only in the cluster file
+    for hap, c in hap2cluster.items():
+        if hap not in expanded and c in by_cluster:
+            expanded[hap] = by_cluster[c]
+    return expanded
+
+
+def conserve_blocks(rows, carriers, preference, sort_order, exact_carriers=None):
+    """Relabel one imputed genotype's path so that the donor changes as few times as possible.
+
+    rows: list of dicts of ONE chromosome, sorted by ref_start, each with 'checksum' and 'donor_genome'.
+    carriers: checksum -> set of genotypes (Reference/Pangenome) carrying exactly that haplotype.
+    preference: genotype -> score used to break ties (higher first), e.g. how often it is compatible genome-wide.
+
+    Left-to-right greedy: keep the set of genotypes compatible with every range of the current block and extend
+    the block while that set stays non-empty. Extending each block as far as possible gives the minimum number of
+    blocks, i.e. the minimum number of donor changes. Each block is labelled with its most preferred compatible
+    genotype. Returns (rows relabelled, list of blocks).
+    """
+    if not rows:
+        return rows, []
+
+    def options(r):
+        return carriers.get(r['checksum']) or {r['donor_genome']}
+
+    def pick(cands):
+        return sorted(cands, key=lambda g: (-preference.get(g, 0), sort_order.get(g, 10**9), g))[0]
+
+    blocks = []
+    start, current = 0, set(options(rows[0]))
+    for i in range(1, len(rows)):
+        common = current & options(rows[i])
+        if common:
+            current = common
+        else:
+            blocks.append((start, i - 1, current))
+            start, current = i, set(options(rows[i]))
+    blocks.append((start, len(rows) - 1, current))
+
+    block_info = []
+    for b_start, b_end, cands in blocks:
+        donor = pick(cands)
+        near = 0
+        for r in rows[b_start:b_end + 1]:
+            r['donor_genome'] = donor
+            r['alternatives'] = ','.join(sorted(cands, key=lambda g: sort_order.get(g, 10**9)))
+            # with clusters: does the donor carry the exact imputed haplotype, or only a near-identical one?
+            r['exact_match'] = exact_carriers is None or donor in exact_carriers.get(r['checksum'], {donor})
+            near += not r['exact_match']
+        info = {
+            'chr': rows[b_start]['chr'], 'ref_start': rows[b_start]['ref_start'], 'ref_end': rows[b_end]['ref_end'],
+            'n_ranges': b_end - b_start + 1, 'donor_genome': donor,
+            'compatible_genotypes': rows[b_start]['alternatives'],
+        }
+        if exact_carriers is not None:
+            info['n_ranges_near_identical'] = near
+        block_info.append(info)
+    return rows, block_info
+
+
+def _changes(labels):
+    return sum(1 for a, b in zip(labels, labels[1:]) if a != b)
+
+
+def generate_df(bed_files, hapID_color_map, genotype_group_sort_hash, hvcfs_folder, verbose=False,
+                conserve=False, hap_clusters=None, suffix=''):
     data_rows = []
     
     donor_color_map = {}
@@ -256,37 +372,93 @@ def generate_df(bed_files, hapID_color_map, genotype_group_sort_hash, hvcfs_fold
                 ref_start = int(parts[7])
                 ref_end = int(parts[8])
                 donor_genome = parts[5]
-                
-                if group_status == 'Reference':
-                    color = hapID_color_map[genotype]
-                elif group_status == 'Pangenome':
-                    color = hapID_color_map[genotype]
-                elif group_status == 'Imputed':
-                    color = donor_color_map.get(donor_genome, '#CCCCCC')
-                else:
-                    color = '#CCCCCC'
-                
+
                 data_rows.append({
                     'Genotype': genotype,
+                    'group': group_status,
                     'chr': chrom,
                     'ref_start': ref_start,
                     'ref_end': ref_end,
+                    'checksum': parts[4],
                     'donor_genome': donor_genome,
-                    'color': color
+                    'alternatives': donor_genome,
                 })
-    
+
+    output_dir = os.path.join(hvcfs_folder, "plots")
+    if conserve:
+        # every Reference/Pangenome genotype that carries each haplotype (same checksum = same sequence)
+        carriers = {}
+        for r in data_rows:
+            if r['group'] in ('Reference', 'Pangenome'):
+                carriers.setdefault(r['checksum'], set()).add(r['Genotype'])
+        sort_order = {g: info['Sort'] for g, info in genotype_group_sort_hash.items()}
+        exact_carriers = None
+        if hap_clusters:
+            hap2cluster = read_hap_clusters(hap_clusters)
+            exact_carriers = carriers
+            carriers = expand_carriers_by_cluster(carriers, hap2cluster)
+            print(f"--hap-clusters: {len(hap2cluster):,} haplotypes in {len(set(hap2cluster.values())):,} clusters")
+
+        by_sample = {}
+        for r in data_rows:
+            if r['group'] == 'Imputed':
+                by_sample.setdefault(r['Genotype'], {}).setdefault(r['chr'], []).append(r)
+
+        all_blocks, stats = [], []
+        for genotype, by_chr in by_sample.items():
+            # tie-break: genotypes compatible with more of this sample's ranges (its closest relatives) first
+            preference = {}
+            for rows in by_chr.values():
+                for r in rows:
+                    for g in carriers.get(r['checksum']) or {r['donor_genome']}:
+                        preference[g] = preference.get(g, 0) + 1
+            before = after = n_rows = near = 0
+            for chrom, rows in by_chr.items():
+                rows.sort(key=lambda r: r['ref_start'])
+                before += _changes([r['donor_genome'] for r in rows])
+                _, blocks = conserve_blocks(rows, carriers, preference, sort_order, exact_carriers)
+                after += _changes([r['donor_genome'] for r in rows])
+                n_rows += len(rows)
+                near += sum(not r.get('exact_match', True) for r in rows)
+                for b in blocks:
+                    b['Genotype'] = genotype
+                all_blocks.extend(blocks)
+            stats.append((genotype, n_rows, before, after, near))
+
+        os.makedirs(output_dir, exist_ok=True)
+        blocks_tsv = os.path.join(output_dir, "conserved_blocks_clustered.tsv" if hap_clusters else "conserved_blocks.tsv")
+        cols = ['Genotype', 'chr', 'ref_start', 'ref_end', 'n_ranges', 'donor_genome', 'compatible_genotypes']
+        if hap_clusters:
+            cols.append('n_ranges_near_identical')
+        pd.DataFrame(all_blocks, columns=cols).to_csv(blocks_tsv, sep='\t', index=False)
+        mode = "--conserve-blocks --hap-clusters" if hap_clusters else "--conserve-blocks"
+        print(f"\n{mode}: donor changes along the imputed paths")
+        print(f"{'Genotype':<30}{'ranges':>8}{'before':>9}{'after':>9}" + (f"{'near-identical':>16}" if hap_clusters else ''))
+        for genotype, n_rows, before, after, n_near in stats:
+            print(f"{genotype:<30}{n_rows:>8}{before:>9}{after:>9}" + (f"{n_near:>16}" if hap_clusters else ''))
+        if hap_clusters:
+            print("near-identical = ranges whose donor carries a haplotype of the same cluster, not the exact one")
+        print(f"Blocks written to: {blocks_tsv}\n")
+
+    for r in data_rows:
+        if r['group'] in ('Reference', 'Pangenome'):
+            r['color'] = hapID_color_map[r['Genotype']]
+        elif r['group'] == 'Imputed':
+            r['color'] = donor_color_map.get(r['donor_genome'], '#CCCCCC')
+        else:
+            r['color'] = '#CCCCCC'
+
     df = pd.DataFrame(data_rows)
-    
+
     if verbose:
-        output_dir = os.path.join(hvcfs_folder, "plots")
         os.makedirs(output_dir, exist_ok=True)
         debug_tsv = os.path.join(output_dir, "haplotype_painting_debug_dataframe.tsv")
         df.to_csv(debug_tsv, sep='\t', index=False)
         print(f"Debug dataframe saved to: {debug_tsv}")
-    
+
     return df
 
-def plot_haplotype_painting(hvcfs_folder, chr_to_plot, chr_list, hapID_color_map, genotype_group_sort_hash, df, region_start, region_end, plot_pangenomes, figformat='png', verbose=False):
+def plot_haplotype_painting(hvcfs_folder, chr_to_plot, chr_list, hapID_color_map, genotype_group_sort_hash, df, region_start, region_end, plot_pangenomes, figformat='png', verbose=False, suffix=''):
     base_output_dir = os.path.join(hvcfs_folder, "plots")
     os.makedirs(base_output_dir, exist_ok=True)
 
@@ -294,9 +466,9 @@ def plot_haplotype_painting(hvcfs_folder, chr_to_plot, chr_list, hapID_color_map
 
     for chrom in chromosomes_to_process:
         if region_start and region_end:
-            chrom_output = os.path.join(base_output_dir, f"{chrom}_{region_start}-{region_end}_haplotype_painting.{figformat}")
+            chrom_output = os.path.join(base_output_dir, f"{chrom}_{region_start}-{region_end}_haplotype_painting{suffix}.{figformat}")
         else:
-            chrom_output = os.path.join(base_output_dir, f"{chrom}_FULL_haplotype_painting.{figformat}")
+            chrom_output = os.path.join(base_output_dir, f"{chrom}_FULL_haplotype_painting{suffix}.{figformat}")
 
         start_time_chr = time.time()
         cdf = df[df['chr'] == chrom].copy()
@@ -357,7 +529,12 @@ def plot_haplotype_painting(hvcfs_folder, chr_to_plot, chr_list, hapID_color_map
         ax.set_yticks(yticks)
         ax.set_yticklabels(yticklabels, fontsize=10)
         ax.set_xlabel("Position (Mbp)", fontsize=12)
-        ax.set_title(f"{chrom} Haplotype Blocks", fontsize=14, pad=20)
+        title = f"{chrom} Haplotype Blocks"
+        if suffix == '_conserved':
+            title += " (conserved blocks: fewest donor changes)"
+        elif suffix == '_clustered':
+            title += " (conserved blocks over near-identical haplotype clusters)"
+        ax.set_title(title, fontsize=14, pad=20)
         
         # Add padding to y-axis limits
         ax.set_ylim(-0.5, len(genotypes_to_plot) - 0.5)
@@ -367,8 +544,8 @@ def plot_haplotype_painting(hvcfs_folder, chr_to_plot, chr_list, hapID_color_map
             x_min = cdf['ref_start_Mbp'].min()
             x_max = cdf['ref_end_Mbp'].max()
             x_range = x_max - x_min
-            if x_range < 10: 
-                margin = max(x_range * 0.05, 0.5)
+            if x_range < 10:
+                margin = x_range * 0.02
             elif x_range < 100: 
                 margin = x_range * 0.02
             else: 
@@ -439,6 +616,16 @@ Notes:
     parser.add_argument('-r', '--region', type=str, default=None, help='Region to plot in format START-END (e.g. 1000-2000)')
     parser.add_argument('-f', '--format', default='png', choices=['png', 'pdf', 'svg'], help='Output plot format (png, pdf, svg); default: png')
     parser.add_argument('--plot-pangenome-references', action='store_true', default=False, help='Include pangenome samples in plots')
+    parser.add_argument('--conserve-blocks', action='store_true', default=False,
+                        help='Paint imputed samples with the fewest donor changes: when several pangenome genotypes '
+                             'carry the exact imputed haplotype, keep the same donor as long as possible instead of '
+                             'the single SampleName written in the hVCF. Writes plots/conserved_blocks.tsv and '
+                             'plots named *_haplotype_painting_conserved.*')
+    parser.add_argument('--hap-clusters', default=None,
+                        help='hap_clusters.tsv from `phgtools hapclusters`: near-identical haplotypes of a range '
+                             '(same cluster) count as the same haplotype when conserving blocks. Implies '
+                             '--conserve-blocks. Writes plots/conserved_blocks_clustered.tsv and '
+                             '*_haplotype_painting_clustered.*')
     parser.add_argument('-v', '--verbose', action='store_true', default=False, help='Enable verbose output')
 
     parsed_args = parser.parse_args(args)
@@ -472,13 +659,20 @@ Notes:
 
         chr_list = extract_chr_list(next(iter(bed_files.values())), genotype_group_sort_hash)
         
-        df = generate_df(bed_files, hapID_color_map, genotype_group_sort_hash, parsed_args.hvcf_folder, verbose=parsed_args.verbose)
-        
+        if parsed_args.hap_clusters and not os.path.exists(parsed_args.hap_clusters):
+            raise FileNotFoundError(f"--hap-clusters file not found: {parsed_args.hap_clusters}")
+        conserve = parsed_args.conserve_blocks or bool(parsed_args.hap_clusters)
+        suffix = '_clustered' if parsed_args.hap_clusters else ('_conserved' if conserve else '')
+
+        df = generate_df(bed_files, hapID_color_map, genotype_group_sort_hash, parsed_args.hvcf_folder,
+                         verbose=parsed_args.verbose, conserve=conserve, hap_clusters=parsed_args.hap_clusters,
+                         suffix=suffix)
+
         plot_haplotype_painting(
-            parsed_args.hvcf_folder, parsed_args.chromosome, chr_list, hapID_color_map, 
-            genotype_group_sort_hash, df, region_start, region_end, 
+            parsed_args.hvcf_folder, parsed_args.chromosome, chr_list, hapID_color_map,
+            genotype_group_sort_hash, df, region_start, region_end,
             parsed_args.plot_pangenome_references, figformat=parsed_args.format,
-            verbose=parsed_args.verbose
+            verbose=parsed_args.verbose, suffix=suffix
         )
 
     except Exception as e:

@@ -1,0 +1,5 @@
+size	ranges	haplotypes	clusters	haps_per_range	clusters_per_range	reduction_pct
+<5 kb	312	1062	1002	3.4	3.21	5.6
+5-20 kb	40	148	142	3.7	3.55	4.1
+20-100 kb	4	12	12	3.0	3.0	0.0
+all	356	1222	1156	3.43	3.25	5.4

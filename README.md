@@ -69,6 +69,7 @@ Run `phgtools --check-setup` to verify all dependencies are properly installed.
 | `hvcf2bed` | Convert h.VCF files to BED format for visualization |
 | `mask-unsure-imputed-haplotypes` | Mask imputed haplotypes with insufficient read support and optionally plot confidence |
 | `haplopainting` | Generate haplotype painting visualizations from h.VCF files |
+| `hapclusters` | Cluster near-identical haplotypes within each reference range (k-mer distance; sequences read from AGC) |
 | `fasta-from-key` | Extract FASTA sequence from a PHGv2 key/hash |
 | `range-pangenome-evolution` | Analyze pangenome evolution: cumulative growth of ranges and unique haplotype keys |
 | `genome-intersection` | Analyze genome intersection from map_kmers output and BED file |
@@ -181,7 +182,11 @@ Generate haplotype painting visualizations from h.VCF files, showing which pange
 | `-c, --chromosome` | No | Chromosome(s) to plot (e.g., chr1H chr2H). Multiple allowed |
 | `-r, --region` | No | Region to plot in format START-END (e.g., 1000-2000) |
 | `--plot-pangenome-references` | No | Include pangenome samples in plots |
+| `--conserve-blocks` | No | Paint imputed samples with the fewest donor changes (see below) |
+| `--hap-clusters` | No | `hap_clusters.tsv` from `hapclusters`: near-identical haplotypes count as the same when conserving blocks (implies `--conserve-blocks`) |
 | `-v, --verbose` | No | Enable verbose output |
+
+**`--conserve-blocks`:** an imputed hVCF names one donor per haplotype (`SampleName`), even when several pangenome genotypes carry exactly the same haplotype, so the painting changes colour where the imputed path did not change. With this flag, each imputed path is relabelled with the fewest possible donor changes: the donor is kept as long as it carries the imputed haplotype, and each block is labelled with the genotype that carries the sample's haplotype in the most ranges. Only identical haplotypes (same checksum) are merged; the imputed haplotypes themselves are not changed. Writes `plots/conserved_blocks.tsv` (block, donor, all compatible genotypes) and plots named `*_haplotype_painting_conserved.*`.
 
 **Examples:**
 ```bash
@@ -193,7 +198,64 @@ phgtools haplopainting --hvcf-folder output/vcf_files/ --samples-list samples.ts
 
 # Plot a specific region
 phgtools haplopainting --hvcf-folder output/vcf_files/ --samples-list samples.tsv -c chr1H -r 1000000-2000000
+
+# Fewest donor changes along the imputed paths
+phgtools haplopainting --hvcf-folder output/vcf_files/ --samples-list samples.tsv -c chr1H --conserve-blocks
 ```
+
+**`--hap-clusters`:** with a cluster table from [`hapclusters`](#hapclusters), haplotypes of the same cluster (near-identical, by default ≤ ~1 difference per kb) count as the same haplotype, so blocks continue through ranges where the donor carries a near-identical rather than the exact imputed haplotype. Writes `plots/conserved_blocks_clustered.tsv` (with `n_ranges_near_identical` per block) and plots named `*_haplotype_painting_clustered.*`.
+
+```bash
+phgtools hapclusters --hvcf-folder vcf_dbs/hvcf_files --agc-file vcf_dbs/assemblies.agc -o hapclusters/
+phgtools haplopainting --hvcf-folder output/vcf_files/ --samples-list samples.tsv -c chr1H --hap-clusters hapclusters/hap_clusters.tsv
+```
+
+![Haplotype painting over near-identical clusters](Misc/Images/haplopainting_clustered_example.png)
+
+---
+
+### hapclusters
+Cluster near-identical haplotypes within each reference range. PHG gives a new haplotype ID (the MD5 of the sequence) to haplotypes that differ by a single base, so the haplotypes of closely related accessions look unrelated in paintings. `hapclusters` measures how similar the haplotypes of each range really are and groups the near-identical ones.
+
+How it works:
+1. Reads the haplotypes of every pangenome hVCF (ID, carriers, assembly regions, reference range).
+2. Pulls each haplotype sequence from the PHG AGC archive with `agc getctg`, in memory (no temporary FASTA files), and checks that the MD5 of each single-region haplotype equals its ID. For multi-region haplotypes (e.g. stitched from several MAF blocks) the PHG ID is not the MD5 of the joined regions, so they cannot be checked this way.
+3. Builds a canonical k-mer profile per haplotype: every k-mer in ranges whose longest haplotype is shorter than `--exact-below`, a FracMinHash sample (1/`--scaled`) in longer ranges.
+4. Computes every pairwise distance within a range: Jaccard similarity converted to the Mash distance, an estimate of differences per base (0.001 ≈ 1 difference per kb; extra or missing sequence also counts).
+5. Clusters each range by complete linkage at `--max-dist`, so every pair of haplotypes in a cluster is within the threshold.
+
+| Argument | Required | Description |
+|----------|----------|-------------|
+| `--hvcf-folder` | Yes | Folder with the pangenome h.vcf(.gz) files |
+| `--agc-file` | Yes* | PHG AGC archive (e.g. `vcf_dbs/assemblies.agc`); *not needed with `--from-distances` |
+| `-o, --output-dir` | Yes | Output folder |
+| `--samples-list` | No | haplopainting samples list: only `Reference`/`Pangenome` genotypes are used |
+| `-c, --chromosome` | No | Only these reference chromosomes |
+| `--max-dist` | No | Complete-linkage threshold, ~differences per base. Default: `0.001` |
+| `-k, --kmer` | No | k-mer length (≤ 31). Default: `31` |
+| `--exact-below` | No | Use every k-mer in ranges whose longest haplotype is shorter than this. Default: `20000` |
+| `--scaled` | No | FracMinHash fraction (1/N) for longer ranges. Default: `10` |
+| `--threads` | No | Parallel workers. Default: `4` |
+| `--agc-bin` | No | `agc` executable. Default: `agc` in `PATH` |
+| `--from-distances` | No | Re-cluster from an existing `hap_distances.tsv.gz` at a new `--max-dist`, without AGC |
+| `--no-md5-check`, `--no-plots`, `-v` | No | Skip the MD5 check / plots; verbose output |
+
+Outputs:
+- `hap_clusters.tsv`: `ref_range`, `hapID`, `cluster_id`, `n_haps_in_cluster`, `max_dist_in_cluster`, `hap_length`, `carriers`
+- `hap_distances.tsv.gz`: every pair of haplotypes within a range (k-mer counts, Jaccard, distance)
+- `hap_clusters_summary.tsv`: haplotypes and clusters per range, by range size
+- `hap_distance_distribution.png`, `hap_clusters_<chr>.png`
+
+```bash
+phgtools hapclusters --hvcf-folder vcf_dbs/hvcf_files --agc-file vcf_dbs/assemblies.agc -o hapclusters/ --threads 8
+# try another threshold without re-reading the sequences
+phgtools hapclusters --hvcf-folder vcf_dbs/hvcf_files --from-distances hapclusters/hap_distances.tsv.gz --max-dist 0.002 -o hapclusters_0.002/
+```
+
+Choose the threshold from the distance distribution: in a population with closely related accessions the within-range distances are usually bimodal (near-identical haplotypes vs different haplotypes), and `--max-dist` should fall in the valley between the two modes. The Arabidopsis example below (four diverse accessions, 2 × 500 kb) has few near-identical haplotypes, so only 5% of haplotypes merge.
+
+![hapclusters distance distribution](Misc/Images/hapclusters_distance_example.png)
+![hapclusters along chr1](Misc/Images/hapclusters_chr1_example.png)
 
 ---
 
@@ -254,13 +316,18 @@ Generate an UpSet plot summarizing exact haplotype-hash intersections across gen
 | `hapid_ranges_file` | Yes | Path to the `hapIDranges.tsv` (or .tsv.gz) file |
 | `--mode` | No | `blocks` (count) or `bp` (base pairs). Default: `blocks` |
 | `--top` | No | Number of top intersections to display (default: 30) |
-| `--out` | No | Output PNG filename (default: `pangenome_upset.png`) |
+| `--skip-single-dots` | No | Do not plot intersections present in only one sample |
+| `--out` | No | Output filename; `.png`, `.pdf`, or `.svg` selects the plot format (default: `pangenome_upset.png`) |
 | `--verb` | No | Print progress messages to the terminal in real time. |
 
 **Examples:**
 ```bash
 # Generate default upset plot (top 30 intersections) and print progress
 phgtools upset-plot output/hapIDranges.tsv --out upset.png --verb
+# Save a vector PDF; plot height scales with the number of samples
+phgtools upset-plot output/hapIDranges.tsv --out upset.pdf
+# Omit single-sample intersections from the plot
+phgtools upset-plot output/hapIDranges.tsv --skip-single-dots --out upset.svg
 ```
 
 **Example output:**

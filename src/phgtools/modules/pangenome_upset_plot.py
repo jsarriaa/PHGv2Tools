@@ -7,11 +7,15 @@ Provides a `main(argv)` entry so it can be called from the `phgtools` CLI.
 import sys
 import os
 import argparse
-import pandas as pd
-import numpy as np
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.collections import LineCollection
+import numpy as np
+import pandas as pd
+
+READ_CHUNK_SIZE = 100_000
 
 
 def parse_arguments(argv=None):
@@ -24,8 +28,8 @@ def parse_arguments(argv=None):
     )
     parser.add_argument(
         "--mode",
-        choices=['blocks', 'bp'],
-        default='blocks',
+        choices=["blocks", "bp"],
+        default="blocks",
         help="Metric to calculate intersections: 'blocks' (count) or 'bp' (base pairs)."
     )
     parser.add_argument(
@@ -35,9 +39,14 @@ def parse_arguments(argv=None):
         help="Number of top intersections to display (default: 30)."
     )
     parser.add_argument(
+        "--skip-single-dots",
+        action="store_true",
+        help="Hide single-sample intersections from the plot."
+    )
+    parser.add_argument(
         "--out",
         default="pangenome_upset.png",
-        help="Output image filename (default: pangenome_upset.png)."
+        help="Output plot filename; the extension selects PNG, PDF, or SVG format."
     )
     parser.add_argument(
         "--verb",
@@ -51,152 +60,300 @@ def process_data(file_path, mode, verbose=False):
     if verbose:
         print(f"Reading input file: {file_path}")
 
-    # Read file, tolerate occasional header typos where two names are squashed
-    with open(file_path, 'r') as f:
-        lines = f.readlines()
+    with open(file_path, "r") as input_file:
+        header = input_file.readline()
 
-    if len(lines) == 0:
+    if not header:
         sys.exit("Error: File is empty.")
 
-    if "HOR_3365HOR_3474" in lines[0]:
+    if "HOR_3365HOR_3474" in header:
         if verbose:
             print("Patching header typo: HOR_3365HOR_3474")
-        lines[0] = lines[0].replace("HOR_3365HOR_3474", "HOR_3365    HOR_3474")
+        header = header.replace("HOR_3365HOR_3474", "HOR_3365 HOR_3474")
 
-    import io
-    df = pd.read_csv(io.StringIO("".join(lines)), sep=r'\s+', index_col=False)
+    columns = header.split()
+    metadata_cols = ["#CHROM", "START", "END"]
+    genome_cols = [column for column in columns if column not in metadata_cols]
 
-    metadata_cols = ['#CHROM', 'START', 'END']
-    genome_cols = [c for c in df.columns if c not in metadata_cols]
+    if not genome_cols:
+        sys.exit("Error: No genome columns found in the input header.")
 
     if verbose:
-        print(f"Found {len(genome_cols)} genomes and {len(df)} ranges")
+        print(f"Found {len(genome_cols)} genomes")
 
-    df['LENGTH'] = df['END'] - df['START']
+    # Membership sets are represented as integer bitmasks while parsing.
+    # This avoids allocating and sorting a tuple of sample names for every
+    # row/hash pair.
+    genome_bits = [1 << index for index in range(len(genome_cols))]
+    intersection_counts = {}
+    read_columns = (["START", "END"] if mode == "bp" else []) + genome_cols
+    dtypes = {genome: str for genome in genome_cols}
+    if mode == "bp":
+        dtypes.update({"START": np.int64, "END": np.int64})
 
-    combinations = []
-    for _, row in df.iterrows():
-        weight = 1 if mode == 'blocks' else row['LENGTH']
-        valid_cells = row[genome_cols].replace('.', np.nan).dropna()
-        unique_hashes = valid_cells.unique()
-        for h in unique_hashes:
-            members = tuple(sorted(valid_cells[valid_cells == h].index.tolist()))
-            combinations.append({'members': members, 'weight': weight})
+    range_count = 0
+    chunks = pd.read_csv(
+        file_path,
+        sep=r"\s+",
+        skiprows=1,
+        names=columns,
+        usecols=read_columns,
+        dtype=dtypes,
+        keep_default_na=False,
+        na_filter=False,
+        chunksize=READ_CHUNK_SIZE,
+        index_col=False
+    )
 
-    comb_df = pd.DataFrame(combinations)
-    intersection_groups = comb_df.groupby('members')['weight'].sum().reset_index(name='count')
-    intersection_groups = intersection_groups.sort_values(by='count', ascending=False).reset_index(drop=True)
+    for chunk in chunks:
+        range_count += len(chunk)
+        genome_values = chunk[genome_cols].to_numpy(copy=False)
+        if mode == "bp":
+            weights = (
+                chunk["END"].to_numpy(copy=False)
+                - chunk["START"].to_numpy(copy=False)
+            )
+        else:
+            weights = None
 
-    set_sizes = {g: 0 for g in genome_cols}
-    for _, row in intersection_groups.iterrows():
-        for g in row['members']:
-            set_sizes[g] += row['count']
+        for row_index, values in enumerate(genome_values):
+            hashes_to_masks = {}
+            for genome_index, hash_value in enumerate(values):
+                if hash_value and hash_value != ".":
+                    hashes_to_masks[hash_value] = (
+                        hashes_to_masks.get(hash_value, 0) | genome_bits[genome_index]
+                    )
+
+            weight = weights[row_index] if weights is not None else 1
+            for member_mask in hashes_to_masks.values():
+                intersection_counts[member_mask] = (
+                    intersection_counts.get(member_mask, 0) + weight
+                )
+
+    if verbose:
+        print(f"Found {range_count} ranges")
+
+    mask_to_members = {
+        member_mask: tuple(
+            sorted(
+                genome_cols[index]
+                for index in range(len(genome_cols))
+                if member_mask & genome_bits[index]
+            )
+        )
+        for member_mask in intersection_counts
+    }
+    ordered_intersections = sorted(
+        intersection_counts.items(),
+        key=lambda item: (-item[1], mask_to_members[item[0]])
+    )
+    intersection_groups = pd.DataFrame(
+        (
+            (mask_to_members[member_mask], count)
+            for member_mask, count in ordered_intersections
+        ),
+        columns=["members", "count"]
+    )
+
+    set_sizes = {genome: 0 for genome in genome_cols}
+    for member_mask, count in intersection_counts.items():
+        remaining_bits = member_mask
+        while remaining_bits:
+            bit = remaining_bits & -remaining_bits
+            genome_index = bit.bit_length() - 1
+            set_sizes[genome_cols[genome_index]] += count
+            remaining_bits ^= bit
 
     if verbose:
         print(f"Parsed {len(intersection_groups)} intersection groups")
     return intersection_groups, set_sizes, genome_cols
 
 
-def plot_upset(intersection_groups, set_sizes, genome_cols, top_n, output_img, mode, verbose=False):
+def plot_upset(
+    intersection_groups,
+    set_sizes,
+    genome_cols,
+    top_n,
+    output_img,
+    mode,
+    verbose=False,
+    skip_single_dots=False
+):
+    if skip_single_dots:
+        intersection_groups = intersection_groups[
+            intersection_groups["members"].map(len) > 1
+        ]
     top_intersections = intersection_groups.head(top_n)
     if verbose:
         print(f"Generating plot for top {len(top_intersections)} intersections")
-    sorted_genomes = sorted(genome_cols, key=lambda x: set_sizes[x], reverse=False)
+
+    sorted_genomes = sorted(genome_cols, key=lambda genome: set_sizes[genome])
     n_sets = len(sorted_genomes)
+    counts = top_intersections["count"].to_numpy()
+    n_intersections = len(counts)
 
-    counts = top_intersections['count'].tolist()
-    matrix = np.zeros((n_sets, len(top_intersections)))
-
-    for j, row in top_intersections.iterrows():
-        for i, g in enumerate(sorted_genomes):
-            if g in row['members']:
-                matrix[i, j] = 1
-
-    fig, axs = plt.subplots(2, 2, figsize=(16, 10), 
-                            gridspec_kw={'width_ratios': [1, 4], 'height_ratios': [3, 2],
-                                         'wspace': 0.12, 'hspace': 0.05})
-    axs[0, 0].axis('off') 
+    row_height = 0.34
+    matrix_height = max(2.0, n_sets * row_height)
+    figure_height = 3.1 + n_sets * row_height
+    fig, axs = plt.subplots(
+        2,
+        2,
+        figsize=(16, figure_height),
+        gridspec_kw={
+            "width_ratios": [1, 4],
+            "height_ratios": [2.8, matrix_height],
+            "wspace": 0.12,
+            "hspace": 0.05
+        }
+    )
+    axs[0, 0].axis("off")
     ax_hist, ax_set, ax_matrix = axs[0, 1], axs[1, 0], axs[1, 1]
 
-    metric_label = "Base Pairs (bp)" if mode == 'bp' else "Number of Blocks"
-    y_formatter = lambda x: f"{int(x):,}"
+    metric_label = "Base Pairs (bp)" if mode == "bp" else "Number of Blocks"
+    y_formatter = lambda value: f"{int(value):,}"
 
-    # Intersection sizes
-    ax_hist.bar(range(len(counts)), counts, color='#2c3e50', width=0.6, edgecolor='black', alpha=0.9)
-    ax_hist.set_ylabel(f'Intersection Size\n({metric_label})', fontsize=12, fontweight='bold')
+    ax_hist.bar(
+        range(n_intersections),
+        counts,
+        color="#2c3e50",
+        width=0.6,
+        edgecolor="black",
+        alpha=0.9
+    )
+    ax_hist.set_ylabel(
+        f"Intersection Size\n({metric_label})", fontsize=12, fontweight="bold"
+    )
     ax_hist.set_xticks([])
-    ax_hist.set_xlim(-0.6, len(counts) - 0.2)
-    ax_hist.spines['top'].set_visible(False)
-    ax_hist.spines['right'].set_visible(False)
+    ax_hist.set_xlim(-0.6, max(n_intersections - 0.2, 0.5))
+    ax_hist.spines["top"].set_visible(False)
+    ax_hist.spines["right"].set_visible(False)
 
-    max_val = max(counts) if counts else 1
-    ax_hist.set_ylim(0, max_val * 1.35) 
-    for i, val in enumerate(counts):
-        y_offset = max_val * 0.02
-        ax_hist.text(i, val + y_offset, y_formatter(val), 
-                     ha='left', va='bottom', fontsize=9, rotation=45)
+    max_val = counts.max() if n_intersections else 1
+    ax_hist.set_ylim(0, max_val * 1.35)
+    for index, value in enumerate(counts):
+        ax_hist.text(
+            index,
+            value + max_val * 0.02,
+            y_formatter(value),
+            ha="left",
+            va="bottom",
+            fontsize=9,
+            rotation=45
+        )
 
-    # Total genome sizes
-    sorted_sizes = [set_sizes[g] for g in sorted_genomes]
-    ax_set.barh(range(n_sets), sorted_sizes, color='#34495e', height=0.5, edgecolor='black', alpha=0.9)
-    ax_set.set_xlabel(f'Total Size ({metric_label})', fontsize=12, fontweight='bold')
+    sorted_sizes = [set_sizes[genome] for genome in sorted_genomes]
+    ax_set.barh(
+        range(n_sets),
+        sorted_sizes,
+        color="#34495e",
+        height=0.5,
+        edgecolor="black",
+        alpha=0.9
+    )
+    ax_set.set_xlabel(f"Total Size ({metric_label})", fontsize=12, fontweight="bold")
     ax_set.set_yticks(range(n_sets))
-    ax_set.set_yticklabels(sorted_genomes, fontsize=11, fontweight='bold')
+    ax_set.set_yticklabels(sorted_genomes, fontsize=9, fontweight="bold")
+    row_limits = (-0.5, max(n_sets - 0.5, 0.5))
+    ax_set.set_ylim(row_limits)
+    ax_matrix.set_ylim(row_limits)
 
     min_size = min(sorted_sizes) if sorted_sizes else 0
-    max_size = max(sorted_sizes) if sorted_sizes else 1
+    max_size = max(sorted_sizes) if sorted_sizes else 0
     size_range = max_size - min_size
     if size_range == 0:
         size_range = max_size * 0.1 if max_size > 0 else 1
-    lower_lim = max(0, min_size - (size_range * 0.5))
-    upper_lim = max_size + (size_range * 0.15)
+    lower_lim = max(0, min_size - size_range * 0.5)
+    upper_lim = max_size + size_range * 0.15
+    if upper_lim <= lower_lim:
+        upper_lim = lower_lim + 1
     ax_set.set_xlim(upper_lim, lower_lim)
-    ax_set.spines['top'].set_visible(False)
-    ax_set.spines['left'].set_visible(False)
-    ax_set.xaxis.grid(True, linestyle='--', alpha=0.5)
-    ax_set.xaxis.set_major_formatter(plt.FuncFormatter(lambda x, loc: "{:,}".format(int(x))))
-    plt.setp(ax_set.xaxis.get_majorticklabels(), rotation=45, ha='right')
+    ax_set.spines["top"].set_visible(False)
+    ax_set.spines["left"].set_visible(False)
+    ax_set.xaxis.grid(True, linestyle="--", alpha=0.5)
+    ax_set.xaxis.set_major_formatter(
+        plt.FuncFormatter(lambda value, loc: f"{int(value):,}")
+    )
+    plt.setp(ax_set.xaxis.get_majorticklabels(), rotation=45, ha="right")
 
-    # Matrix
-    ax_matrix.set_xlim(-0.5, len(counts) - 0.5)
-    ax_matrix.set_ylim(-0.5, n_sets - 0.5)
-    ax_matrix.set_xticks(range(len(counts)))
-    ax_matrix.set_xticklabels([])
-    ax_matrix.set_yticks(range(n_sets))
-    ax_matrix.set_yticklabels([])
+    ax_matrix.set_xlim(-0.5, max(n_intersections - 0.5, 0.5))
+    ax_matrix.set_xticks([])
+    ax_matrix.tick_params(axis="y", which="both", left=False, labelleft=False)
 
-    for s in range(n_sets):
-        bg_color = '#f8f9fa' if s % 2 == 0 else '#ffffff'
-        ax_matrix.axhspan(s - 0.5, s + 0.5, color=bg_color, zorder=0)
-        ax_matrix.axhline(s, color='#bdc3c7', linestyle='-', linewidth=0.5, alpha=0.4, zorder=1)
+    for sample_index in range(n_sets):
+        bg_color = "#f8f9fa" if sample_index % 2 == 0 else "#ffffff"
+        ax_matrix.axhspan(sample_index - 0.5, sample_index + 0.5, color=bg_color, zorder=0)
+        ax_matrix.axhline(
+            sample_index,
+            color="#bdc3c7",
+            linestyle="-",
+            linewidth=0.5,
+            alpha=0.4,
+            zorder=1
+        )
 
-    for j in range(len(counts)):
-        active_idx = np.where(matrix[:, j] == 1)[0]
-        for s in range(n_sets):
-            if matrix[s, j] == 0:
-                ax_matrix.plot(j, s, marker='o', markersize=10, color='#dcdde1', zorder=2)
-        if len(active_idx) > 1:
-            ax_matrix.plot([j, j], [min(active_idx), max(active_idx)], color='#27ae60', linestyle='-', linewidth=3, zorder=3)
-        for s in active_idx:
-            ax_matrix.plot(j, s, marker='o', markersize=12, color='#27ae60', zorder=4)
+    genome_indices = {genome: index for index, genome in enumerate(sorted_genomes)}
+    matrix = np.zeros((n_sets, n_intersections), dtype=bool)
+    for intersection_index, members in enumerate(top_intersections["members"]):
+        for genome in members:
+            matrix[genome_indices[genome], intersection_index] = True
 
-    for spine in ['top', 'right', 'left', 'bottom']:
+    inactive_y, inactive_x = np.where(~matrix)
+    active_y, active_x = np.where(matrix)
+    ax_matrix.scatter(inactive_x, inactive_y, s=18, color="#dcdde1", zorder=2)
+
+    segments = []
+    for intersection_index in range(n_intersections):
+        active_indices = np.flatnonzero(matrix[:, intersection_index])
+        if active_indices.size > 1:
+            segments.append([
+                (intersection_index, active_indices.min()),
+                (intersection_index, active_indices.max())
+            ])
+    if segments:
+        ax_matrix.add_collection(
+            LineCollection(segments, colors="#27ae60", linewidths=1.7, zorder=3)
+        )
+    ax_matrix.scatter(active_x, active_y, s=30, color="#27ae60", zorder=4)
+
+    for spine in ("top", "right", "left", "bottom"):
         ax_matrix.spines[spine].set_visible(False)
 
-    plt.tight_layout()
+    fig.tight_layout()
     if verbose:
         print(f"Saving plot to: {output_img}")
-    plt.savefig(output_img, dpi=300, bbox_inches='tight')
-    plt.close()
+
+    output_format = os.path.splitext(output_img)[1].lstrip(".").lower() or "png"
+    supported_formats = fig.canvas.get_supported_filetypes()
+    if output_format not in supported_formats:
+        plt.close(fig)
+        raise ValueError(
+            f"Unsupported output format '.{output_format}'. "
+            f"Supported formats: {', '.join(sorted(supported_formats))}"
+        )
+    fig.savefig(output_img, format=output_format, dpi=300, bbox_inches="tight")
+    plt.close(fig)
 
 
 def main(argv=None):
     args = parse_arguments(argv)
+    if args.top < 0:
+        sys.exit("Error: --top must be zero or greater.")
     if not os.path.exists(args.input_file):
         sys.exit(f"Error: File '{args.input_file}' not found.")
-    intersections, sizes, genomes = process_data(args.input_file, args.mode, verbose=args.verb)
-    plot_upset(intersections, sizes, genomes, args.top, args.out, args.mode, verbose=args.verb)
+    intersections, sizes, genomes = process_data(
+        args.input_file, args.mode, verbose=args.verb
+    )
+    plot_upset(
+        intersections,
+        sizes,
+        genomes,
+        args.top,
+        args.out,
+        args.mode,
+        verbose=args.verb,
+        skip_single_dots=args.skip_single_dots
+    )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

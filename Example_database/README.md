@@ -259,6 +259,20 @@ phgtools haplopainting --hvcf-folder output/haplopainting/ --samples-list output
 ![chr1 haplotype painting](output/haplopainting/plots/chr1_FULL_haplotype_painting.png)
 ![chr2 haplotype painting](output/haplopainting/plots/chr2_FULL_haplotype_painting.png)
 
+#### Conserved blocks and near-identical haplotype clusters
+`--conserve-blocks` keeps the same donor along the imputed path for as long as it carries the imputed haplotype (fewest donor changes). `hapclusters` groups near-identical haplotypes of each range (sequences read from the AGC archive, no temporary files), and `--hap-clusters` lets the blocks continue through those near-identical haplotypes.
+
+```bash
+phgtools hapclusters --hvcf-folder vcf_dbs/hvcf_files --agc-file vcf_dbs/assemblies.agc -o output/hapclusters --threads 4
+phgtools haplopainting --hvcf-folder output/haplopainting/ --samples-list output/haplopainting/samples_list_keyfile.txt --plot-pangenome-references --conserve-blocks
+phgtools haplopainting --hvcf-folder output/haplopainting/ --samples-list output/haplopainting/samples_list_keyfile.txt --plot-pangenome-references --hap-clusters output/hapclusters/hap_clusters.tsv
+```
+
+Result for `Ler0_1` (321 imputed ranges): 93 donor changes by default, 82 with `--conserve-blocks`, 81 with `--hap-clusters` (3 ranges traced through a near-identical haplotype). These four accessions are diverse, so 1,222 haplotypes form 1,154 clusters (5.4% fewer); the effect is much larger in pangenomes of closely related lines.
+
+![chr1 conserved blocks over clusters](output/haplopainting/plots/chr1_FULL_haplotype_painting_clustered.png)
+![hapclusters distance distribution](output/hapclusters/hap_distance_distribution.png)
+
 # fasta-from-key
 phgtools fasta-from-key --key 9b124928bfffebe27777ac72444a6de0 --fastas-folder data/prepared_assemblies/ --vcf-folder output/vcf_files/ 
 

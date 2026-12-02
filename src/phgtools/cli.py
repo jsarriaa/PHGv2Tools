@@ -25,6 +25,7 @@ from phgtools.modules import checkSetup
 from phgtools.modules import manageHbedInversions
 from phgtools.modules import pangenome_upset_plot
 from phgtools.modules import UnsureImputedHaplotypes
+from phgtools.modules import hapClusters
 
 # --- CONFIGURATION: EDIT THIS TO CHANGE THE HELP MENU ---
 COMMAND_MAP = {
@@ -37,6 +38,11 @@ COMMAND_MAP = {
         "module": haplopainting,
         "usage": "phgtools haplopainting --help",
         "help": "Generate haplotype painting visualizations from h.VCF files.",
+    },
+    "hapclusters": {
+        "module": hapClusters,
+        "help": "Cluster near-identical haplotypes within each reference range (k-mer distance; sequences read from AGC).",
+        "usage": "phgtools hapclusters --hvcf-folder <folder> --agc-file <assemblies.agc> -o <out_dir> [--max-dist 0.001] [--threads N] [-c chr ...]"
     },
     "fasta-from-key": {
         "module": fastaFromKey,
@@ -55,8 +61,8 @@ COMMAND_MAP = {
     },
     "core-range-detector": {
         "module": coreRangeDetector,
-        "help": "Detect and analyze core, unique, and accessory ranges from pangenome hVCF file.",
-        "usage": "phgtools core-range-detector <pangenome.hvcf> [-v] [-f <figure_format: png, pdf, svg>]"
+        "help": "Detect and analyze core, soft-core, unique, and accessory ranges from pangenome hVCF file.",
+        "usage": "phgtools core-range-detector <pangenome.hvcf> [--soft-core] [-v] [-f <figure_format: png, pdf, svg>]"
     },
     "check-haplotype-alleles": {
         "module": CheckHaplotypeAllelesInPangenome,
@@ -80,8 +86,8 @@ COMMAND_MAP = {
     },
     "upset-plot": {
         "module": pangenome_upset_plot,
-        "help": "Generate an UpSet plot from a hapIDranges.tsv pangenome file.",
-        "usage": "phgtools upset-plot <hapIDranges.tsv> [--mode blocks|bp] [--top N] [--out file.png]"
+        "help": "Generate a scalable UpSet plot from a hapIDranges.tsv pangenome file.",
+        "usage": "phgtools upset-plot <hapIDranges.tsv> [--mode blocks|bp] [--top N] [--skip-single-dots] [--out plot.png|plot.pdf|plot.svg]"
     },
     "manage-hbed-inversions": {
         "module": manageHbedInversions,

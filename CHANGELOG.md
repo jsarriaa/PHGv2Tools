@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.2.2] - 02-12-2026
+### Added
+- **Plotting:** `upset-plot` supports PNG, PDF, and SVG output selected by the `--out` filename extension.
+- **Plotting:** UpSet plot height scales with the number of samples for more readable matrix rows and labels.
+- **Plotting:** `upset-plot` accepts `--skip-single-dots` to omit single-sample intersections from the plot.
+- **Module:** `core-range-detector` supports optional `--soft-core` classification for ranges present in all but approximately 5% of genomes. For 30 genomes, ranges present in 28-29 genomes are soft-core.
+- **Module:** `hapclusters` clusters near-identical haplotypes within each reference range (canonical k-mers, Mash distance, complete linkage; default `--max-dist 0.001`). Sequences are read from the PHG AGC archive using the hVCF regions, in memory, with an MD5 check of single-region haplotypes; `--from-distances` re-clusters without AGC.
+- **Plotting:** `haplopainting --hap-clusters` continues conserved blocks through near-identical haplotypes of the same cluster and reports `n_ranges_near_identical` per block.
+- **Plotting:** `haplopainting --conserve-blocks` relabels imputed paths with the fewest donor changes when several pangenome genotypes carry the same haplotype, and writes `plots/conserved_blocks.tsv`.
+- **Plotting:** Core-range analysis plots scale their width to the number of genome-count categories and rotate bar-chart labels to improve readability in large pangenomes.
+
+### Changed
+- **Plotting:** `haplopainting` x-axis padding is proportional to the plotted length (short chromosomes and regions were padded by a fixed 0.5 Mb).
+- **Plotting:** `haplopainting` uses a palette of distinct colours without repeats (two genotypes previously shared `#ffd92f`), and imputed genotypes no longer use up palette slots.
+- **Module:** UpSet processing reads input in chunks and uses compact integer membership masks to reduce memory use and accelerate intersection aggregation.
+- **Module:** Optimized UpSet matrix rendering.
+
 ## [2.2.1] - 23-09-2026
 ### Added
 - **Module:** `plot-imputed-hvcf` accepts optional `--imputed-bed` and `--reference-bed` inputs alongside hVCF files.
